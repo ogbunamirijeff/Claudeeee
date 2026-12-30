@@ -19,6 +19,8 @@ export default tseslint.config(
       '**/next-env.d.ts',
       '**/expo-env.d.ts',
       'apps/api/prisma/migrations/**',
+      // Standalone app with its own toolchain, not a workspace package.
+      'houston-cycling/**',
     ],
   },
   js.configs.recommended,

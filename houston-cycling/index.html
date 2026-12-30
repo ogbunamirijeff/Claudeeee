@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Ride a bicycle through a real-scale Houston, built from OpenStreetMap data."
+    />
+    <title>Bayou City Ride</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg fill='none' stroke='%23b8431f' stroke-width='3'%3E%3Ccircle cx='8' cy='21' r='6'/%3E%3Ccircle cx='24' cy='21' r='6'/%3E%3Cpath d='M8 21l5-10h8l3 10M13 11l4 10'/%3E%3C/g%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <canvas id="view" aria-label="3D view of the ride"></canvas>
+    <div id="hud" hidden>
+      <header class="where">
+        <p id="hood" aria-live="polite"></p>
+        <p id="street"></p>
+      </header>
+      <button id="heat" type="button" title="Switch between simulated and live Houston conditions">
+        <span class="heat-n"><b id="hi">0</b>°</span>
+        <span class="heat-t"
+          ><em>Heat index</em><span id="hi-level"></span><small id="hi-src"></small
+        ></span>
+      </button>
+      <section class="ride" aria-label="Ride data">
+        <p class="speed"><b id="mph">0</b><span>mph</span></p>
+        <p class="trip"><b id="miles">0.00</b> mi</p>
+        <div
+          class="stamina"
+          role="meter"
+          aria-label="Sprint stamina"
+          aria-valuemin="0"
+          aria-valuemax="100"
+        >
+          <i id="stamina"></i>
+        </div>
+      </section>
+      <figure class="map">
+        <canvas id="map" aria-label="Minimap"></canvas>
+        <figcaption><i class="k-trail"></i>Trails<i class="k-water"></i>Bayou</figcaption>
+        <p id="credit"></p>
+      </figure>
+      <aside id="help">
+        <dl>
+          <div>
+            <dt><kbd>W</kbd><kbd>S</kbd></dt>
+            <dd>Pedal, brake</dd>
+          </div>
+          <div>
+            <dt><kbd>A</kbd><kbd>D</kbd></dt>
+            <dd>Steer</dd>
+          </div>
+          <div>
+            <dt><kbd>Shift</kbd></dt>
+            <dd>Sprint</dd>
+          </div>
+          <div>
+            <dt><kbd>Space</kbd></dt>
+            <dd>Bunny hop</dd>
+          </div>
+          <div>
+            <dt><kbd>C</kbd></dt>
+            <dd>Camera</dd>
+          </div>
+          <div>
+            <dt><kbd>B</kbd></dt>
+            <dd>Bell</dd>
+          </div>
+          <div>
+            <dt><kbd>R</kbd></dt>
+            <dd>Rainstorm</dd>
+          </div>
+          <div>
+            <dt><kbd>X</kbd></dt>
+            <dd>Back to nearest path</dd>
+          </div>
+          <div>
+            <dt><kbd>M</kbd></dt>
+            <dd>Mute</dd>
+          </div>
+          <div>
+            <dt><kbd>H</kbd></dt>
+            <dd>Hide this list</dd>
+          </div>
+        </dl>
+        <ol id="presets"></ol>
+      </aside>
+      <p id="toast" role="status"></p>
+    </div>
+    <div id="load">
+      <div>
+        <h1>Bayou City Ride</h1>
+        <p id="step">Loading map data</p>
+        <div class="bar"><i id="bar"></i></div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
