@@ -1,8 +1,40 @@
-/** Bicycle and rider model with two-bone leg and arm IK. Forward is -z, wheels touch y = 0. */
+/** Bicycle, and the Blender-animated rider locked to its bars and pedals. Forward is -z, wheels touch y = 0. */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { plain } from './materials';
-import type { Bike } from './bike';
+import { Character, type Cast, type Clip, type Palette } from './people';
+import { damp } from './util';
+
+/** What the model needs to know about the bike it shows. */
+export type Ridden = {
+  view: { x: number; y: number; z: number; heading: number; lean: number };
+  pitch: number;
+  jolt: number;
+  steer: number;
+  wheel: number;
+  crank: number;
+  speed: number;
+  distance: number;
+  sprinting: boolean;
+  braking: boolean;
+  airborne: boolean;
+  /** Stopped with a foot on the ground. */
+  resting: boolean;
+};
+
+export const RIDER_CLIPS: Clip[] = ['Pedal', 'Sprint', 'Brake', 'Hop', 'Idle'];
+export const PLAYER: Palette = {
+  skin: 0x9a6a4a,
+  top: 0xe9e2d0,
+  bottom: 0x20262c,
+  shoe: 0xe4e2da,
+  sole: 0x24272b,
+  hair: 0x1d1512,
+  dark: 0x15171a,
+  accent: 0xb8431f,
+};
+/** Same tilt as IDLE_LEAN in blender/characters.py. */
+const IDLE_LEAN = THREE.MathUtils.degToRad(11);
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const UP = V(0, 1, 0);
@@ -18,8 +50,10 @@ function tube(a: THREE.Vector3, b: THREE.Vector3, r: number, r2 = r, seg = 10) {
 const WHEEL_R = 0.345;
 const BB = V(0, 0.29, 0.06);
 const HEAD = V(0, 0.86, -0.42);
-const HIP = V(0, 0.98, 0.2);
-const SHOULDER = V(0, 1.4, -0.2);
+/** Wrist position when the hand holds the grip, relative to the steering axis; matches the clips. */
+const WRIST = V(0.277, 1.042, -0.396).sub(HEAD);
+/** Ball of the foot, as modelled, relative to the ankle. */
+const BALL = V(0.005, -0.085, -0.117);
 
 function wheel(): THREE.Group {
   const g = new THREE.Group();
@@ -59,51 +93,13 @@ function wheel(): THREE.Group {
   return pivot;
 }
 
-class Limb {
-  readonly a: THREE.Mesh;
-  readonly b: THREE.Mesh;
-  private readonly la: number;
-  private readonly lb: number;
-  constructor(
-    parent: THREE.Object3D,
-    la: number,
-    lb: number,
-    ra: number,
-    rb: number,
-    rc: number,
-    ma: THREE.Material,
-    mb: THREE.Material,
-  ) {
-    this.la = la;
-    this.lb = lb;
-    const cap = (r0: number, r1: number, l: number) =>
-      mergeGeometries([
-        new THREE.CylinderGeometry(r1, r0, l, 12, 1).translate(0, l / 2, 0),
-        new THREE.SphereGeometry(r0, 12, 8),
-        new THREE.SphereGeometry(r1, 12, 8).translate(0, l, 0),
-      ]);
-    this.a = new THREE.Mesh(cap(ra, rb, la), ma);
-    this.b = new THREE.Mesh(cap(rb * 0.98, rc, lb), mb);
-    parent.add(this.a, this.b);
-  }
-  /** Solve from `root` to `tip`, bending toward `pole`. */
-  solve(root: THREE.Vector3, tip: THREE.Vector3, pole: THREE.Vector3) {
-    const d = tip.clone().sub(root);
-    const L = Math.min(d.length(), this.la + this.lb - 0.002);
-    d.normalize();
-    const x = (this.la ** 2 - this.lb ** 2 + L * L) / (2 * L);
-    const h = Math.sqrt(Math.max(0, this.la ** 2 - x * x));
-    const n = pole.clone().addScaledVector(d, -pole.dot(d)).normalize();
-    const mid = root.clone().addScaledVector(d, x).addScaledVector(n, h);
-    this.a.position.copy(root);
-    this.a.quaternion.setFromUnitVectors(UP, mid.clone().sub(root).normalize());
-    this.b.position.copy(mid);
-    this.b.quaternion.setFromUnitVectors(
-      UP,
-      root.clone().addScaledVector(d, L).sub(mid).normalize(),
-    );
-  }
-}
+const TQ = new THREE.Quaternion();
+const Q1 = new THREE.Quaternion();
+const Q2 = new THREE.Quaternion();
+const Q3 = new THREE.Quaternion();
+const EU = new THREE.Euler();
+const P1 = new THREE.Vector3();
+const P2 = new THREE.Vector3();
 
 export class Rider {
   readonly root = new THREE.Group();
@@ -113,19 +109,21 @@ export class Rider {
   private readonly rear = wheel();
   private readonly cranks = new THREE.Group();
   private readonly pedals: THREE.Mesh[] = [];
-  private readonly legs: Limb[];
-  private readonly feet: THREE.Mesh[] = [];
-  private readonly arms: Limb[];
-  private readonly hands: THREE.Mesh[] = [];
-  private readonly upper = new THREE.Group();
+  readonly body: Character;
+  private readonly footRest: THREE.Quaternion[] = [];
+  private readonly mix = { idle: 1, sprint: 0, brake: 0, hop: 0 };
+  private hopAt = 1;
+  private idleAt = 0;
+  private ding = 0;
+  private glance = 0;
   private readonly screen: THREE.CanvasTexture;
   private readonly ctx: CanvasRenderingContext2D;
   /** Anchors for the first-person camera. */
   readonly eye = new THREE.Object3D();
   private shown = '';
 
-  constructor() {
-    const paint = plain({ color: 0xb8431f, roughness: 0.32, metalness: 0.25 });
+  constructor(cast: Cast, palette: Palette = PLAYER, paintColor = 0xb8431f) {
+    const paint = plain({ color: paintColor, roughness: 0.32, metalness: 0.25 });
     const black = plain({ color: 0x17181a, roughness: 0.6 });
     const alloy = plain({ color: 0xaeb2b6, roughness: 0.32, metalness: 0.8 });
     const seatTop = V(0, 0.93, 0.27);
@@ -236,76 +234,16 @@ export class Rider {
     lamp.position.set(0, 0.82, 0.262);
     this.tilt.add(frame, post, saddle, this.fork, this.rear, this.cranks, chain, lamp);
 
-    // Rider.
-    const skin = plain({ color: 0x9a6a4a, roughness: 0.65 });
-    const jersey = plain({ color: 0xe9e2d0, roughness: 0.85 });
-    const shorts = plain({ color: 0x20262c, roughness: 0.85 });
-    const shoe = plain({ color: 0xd8d8d4, roughness: 0.6 });
-    this.legs = [1, -1].map(
-      () => new Limb(this.tilt, 0.43, 0.44, 0.083, 0.055, 0.036, shorts, skin),
-    );
     for (let i = 0; i < 2; i++) {
       const p = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.018, 0.09), black);
-      const f = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.042, 0.17, 4, 10)
-          .rotateX(Math.PI / 2)
-          .scale(0.95, 0.85, 1)
-          .translate(0, 0.045, -0.03),
-        shoe,
-      );
       this.pedals.push(p);
-      this.feet.push(f);
-      this.tilt.add(p, f);
+      this.tilt.add(p);
     }
-    const torso = new THREE.Mesh(
-      mergeGeometries([
-        tube(HIP, SHOULDER, 0.135, 0.165, 16),
-        new THREE.SphereGeometry(0.165, 16, 12)
-          .scale(1.12, 0.75, 0.9)
-          .translate(SHOULDER.x, SHOULDER.y, SHOULDER.z),
-      ]),
-      jersey,
-    );
-    torso.scale.x = 1.12;
-    const hips = new THREE.Mesh(
-      new THREE.SphereGeometry(0.155, 16, 12).scale(1.12, 0.85, 1).translate(HIP.x, HIP.y, HIP.z),
-      shorts,
-    );
-    const neck = new THREE.Mesh(tube(V(0, 1.45, -0.22), V(0, 1.58, -0.27), 0.055), skin);
-    const head = new THREE.Mesh(
-      new THREE.SphereGeometry(0.105, 18, 14).scale(0.88, 1.12, 1).translate(0, 1.65, -0.3),
-      skin,
-    );
-    const helmet = new THREE.Mesh(
-      new THREE.SphereGeometry(0.132, 20, 10, 0, 6.3, 0, 1.65)
-        .scale(0.92, 0.92, 1.18)
-        .translate(0, 1.68, -0.285),
-      plain({ color: 0xb8431f, roughness: 0.35 }),
-    );
-    const vents = new THREE.Mesh(
-      mergeGeometries(
-        [-0.05, 0, 0.05].map((x) =>
-          new THREE.TorusGeometry(0.13, 0.008, 4, 20, 2.2)
-            .rotateY(Math.PI / 2)
-            .rotateX(0.45)
-            .translate(x, 1.68, -0.285),
-        ),
-      ),
-      black,
-    );
-    this.upper.add(torso, neck, head, helmet, vents, hips);
-    this.tilt.add(this.upper);
-    this.arms = [1, -1].map(
-      () => new Limb(this.tilt, 0.29, 0.28, 0.052, 0.04, 0.029, jersey, skin),
-    );
-    for (let i = 0; i < 2; i++) {
-      const h = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.03, 0.055, 4, 10).rotateZ(Math.PI / 2),
-        black,
-      );
-      this.hands.push(h);
-      this.tilt.add(h);
-    }
+    this.body = new Character(cast, 'Rider', palette, RIDER_CLIPS);
+    this.tilt.add(this.body.root);
+    this.root.updateMatrixWorld(true);
+    for (const s of ['R', 'L'])
+      this.footRest.push(this.body.bone(`foot${s}`).getWorldQuaternion(new THREE.Quaternion()));
     this.eye.position.set(0, 1.53, 0.17);
     this.tilt.add(this.eye);
     this.root.add(this.tilt);
@@ -315,47 +253,130 @@ export class Rider {
     });
   }
 
-  update(b: Bike, first: boolean) {
+  /** Merge the static bike parts for riders seen only from outside. */
+  simplify() {
+    this.root.updateMatrixWorld(true);
+    const inv = this.tilt.matrixWorld.clone().invert();
+    const groups = new Map<THREE.Material, { geo: THREE.BufferGeometry[]; from: THREE.Mesh[] }>();
+    for (const part of [...this.tilt.children]) {
+      if (part === this.cranks || part === this.rear || part === this.body.root) continue;
+      if (this.pedals.includes(part as THREE.Mesh)) continue;
+      part.traverse((o) => {
+        if (!(o instanceof THREE.Mesh) || o.material instanceof THREE.MeshBasicMaterial) return;
+        for (let p: THREE.Object3D | null = o; p; p = p.parent) if (p === this.front) return;
+        const g = groups.get(o.material) ?? { geo: [], from: [] };
+        g.geo.push(o.geometry.clone().applyMatrix4(inv.clone().multiply(o.matrixWorld)));
+        g.from.push(o);
+        groups.set(o.material, g);
+      });
+    }
+    for (const [m, g] of groups) {
+      for (const f of g.from) f.removeFromParent();
+      const mesh = new THREE.Mesh(mergeGeometries(g.geo), m);
+      mesh.castShadow = mesh.receiveShadow = true;
+      this.tilt.add(mesh);
+    }
+  }
+
+  /** Left thumb goes to the bell. */
+  ring() {
+    this.ding = 1;
+  }
+
+  update(b: Ridden, first: boolean, dt: number) {
     const v = b.view;
+    const m = this.mix;
+    const { body } = this;
+    m.idle = damp(m.idle, b.resting ? 1 : 0, b.resting ? 4.5 : 9, dt);
+    m.sprint = damp(m.sprint, b.sprinting ? 1 : 0, 6, dt);
+    m.brake = damp(m.brake, b.braking && b.speed > 1.5 ? 1 : 0, 7, dt);
+    if (b.airborne && this.hopAt >= 0.6) this.hopAt = 0;
+    // Hold the tuck until the wheels are back down.
+    this.hopAt = Math.min(b.airborne ? 0.45 : 1, this.hopAt + dt * 1.35);
+    m.hop = damp(m.hop, b.airborne || this.hopAt < 0.9 ? 1 : 0, 16, dt);
+    this.idleAt = b.resting ? this.idleAt + dt / 6 : 0;
+    this.ding = Math.max(0, this.ding - dt * 2.6);
+    this.glance = damp(this.glance, b.steer, 5, dt);
+
     this.root.position.set(v.x, v.y, v.z);
     this.root.rotation.set(b.pitch, -v.heading, 0);
-    // Positive lean is a right turn; roll about the contact patch.
-    this.tilt.rotation.z = -v.lean;
+    // Right pedal height is sin(a) and it turns forward over the top, so the clip runs against the crank.
+    const a = -b.crank;
+    const push = Math.cos(a + 0.2);
+    // Positive lean is a right turn; roll about the contact patch. Standing on the pedals rocks the bike.
+    this.tilt.rotation.z = -v.lean + m.idle * IDLE_LEAN + m.sprint * push * 0.085;
     this.tilt.position.y = b.jolt * 0.5;
-    this.fork.rotation.set(0, -b.steer * 0.9, 0);
+    this.fork.rotation.y = -b.steer * 0.9 - m.idle * 0.12;
     this.front.rotation.x = this.rear.rotation.x = -b.wheel;
     this.cranks.rotation.x = -b.crank;
-    this.upper.visible = !first;
 
-    const sway = b.sprinting ? Math.sin(b.crank) * 0.035 : 0;
-    this.upper.position.set(sway, b.sprinting ? 0.05 : 0, b.sprinting ? -0.05 : 0);
+    const u = a / (Math.PI * 2);
+    let left = 1;
+    const share = (w: number) => {
+      const s = left * (w < 0.002 ? 0 : w > 0.998 ? 1 : w);
+      left -= s;
+      return s;
+    };
+    body.set('Hop', share(m.hop), Math.min(this.hopAt, 0.999));
+    body.set('Idle', share(m.idle), this.idleAt);
+    body.set('Brake', share(m.brake), u);
+    body.set('Sprint', share(m.sprint), u);
+    body.set('Pedal', left, u);
+    body.armsOnly = first;
+    body.apply();
+
+    // The clips are close already; these pins absorb steering, blending and coasting.
+    this.tilt.getWorldQuaternion(TQ);
+    // Shoulders follow the bars, which keeps the outer hand within reach.
+    EU.set(-Math.abs(b.steer) * 0.12, -b.steer * 0.42, 0);
+    body.turn('spine', Q1.copy(TQ).multiply(Q2.setFromEuler(EU)).multiply(Q3.copy(TQ).invert()));
+    if (!first) {
+      EU.set(0, -this.glance * 0.5, v.lean * 0.5);
+      body.turn('head', Q1.copy(TQ).multiply(Q2.setFromEuler(EU)).multiply(Q3.copy(TQ).invert()));
+    }
     for (let i = 0; i < 2; i++) {
       const s = i ? -1 : 1;
-      const a = b.crank + (i ? Math.PI : 0);
-      const ped = V(s * 0.12, BB.y + Math.sin(a) * 0.17, BB.z - Math.cos(a) * 0.17);
-      this.pedals[i].position.copy(ped);
-      this.feet[i].position.copy(ped);
-      this.feet[i].rotation.x = -0.18 + Math.sin(a) * 0.16;
-      this.legs[i].solve(
-        V(s * 0.085 + sway, HIP.y + this.upper.position.y, HIP.z + this.upper.position.z),
-        ped.clone().add(V(0, 0.09, 0.06)),
-        V(s * 0.12, 0.3, -1),
+      const n = i ? 'L' : 'R';
+      const angle = a + (i ? Math.PI : 0);
+      const ped = this.pedals[i].position.set(
+        s * 0.12,
+        BB.y + Math.sin(angle) * 0.17,
+        BB.z - Math.cos(angle) * 0.17,
       );
-      this.legs[i].a.visible = this.legs[i].b.visible = true;
-      const grip = V(s * 0.265, 0.132, -0.058)
-        .applyEuler(this.fork.rotation)
-        .add(HEAD);
-      this.hands[i].position.copy(grip);
-      this.hands[i].rotation.y = this.fork.rotation.y + s * 0.2;
-      // In first person the arms start from below the frame edge rather than inside the camera.
-      const root = first
-        ? V(s * 0.24, 1.27, 0.02)
-        : V(
-            s * 0.185 + sway,
-            SHOULDER.y + this.upper.position.y,
-            SHOULDER.z + this.upper.position.z,
-          );
-      this.arms[i].solve(root, grip.clone().add(V(0, 0.02, 0.03)), V(s * 0.8, -0.7, 0.3));
+      const foot = body.bone(`foot${n}`);
+      foot.getWorldQuaternion(Q1);
+      // Offset from ball to ankle, carried by the foot's current rotation.
+      Q2.copy(Q1).multiply(Q3.copy(this.footRest[i]).invert());
+      P1.copy(BALL)
+        .setX(BALL.x * s)
+        .applyQuaternion(Q2)
+        .negate();
+      P2.copy(ped).setY(ped.y + 0.01);
+      this.tilt.localToWorld(P2).add(P1);
+      if (i) P2.lerp(P1.setFromMatrixPosition(foot.matrixWorld), m.idle);
+      body.reach(`thigh${n}`, `shin${n}`, `foot${n}`, P2, Q1.clone());
+
+      if (first) {
+        // Start the arms below the frame edge rather than inside the camera.
+        const up = body.bone(`uarm${n}`);
+        up.position.copy(
+          up.parent!.worldToLocal(this.tilt.localToWorld(P1.set(s * 0.24, 1.27, 0.02))),
+        );
+        up.updateMatrixWorld(true);
+      }
+      const ring = i ? Math.sin(Math.min(1, this.ding) * Math.PI) : 0;
+      P2.copy(WRIST).setX(WRIST.x * s + ring * 0.085);
+      this.fork.localToWorld(P2);
+      const hand = body.bone(`hand${n}`);
+      hand.getWorldQuaternion(Q1);
+      Q2.setFromAxisAngle(UP, this.fork.rotation.y);
+      Q1.premultiply(Q3.copy(TQ).invert()).premultiply(Q2).premultiply(TQ);
+      if (first) {
+        // Elbows drop out of view instead of rising beside the camera.
+        body.aim(`uarm${n}`, `farm${n}`, this.tilt.localToWorld(P1.set(s * 0.33, 1.03, -0.16)));
+        body.aim(`farm${n}`, `hand${n}`, P2);
+      }
+      body.reach(`uarm${n}`, `farm${n}`, `hand${n}`, P2, Q1.clone());
     }
     const mph = Math.abs(b.speed * 2.23694);
     const text = `${mph.toFixed(1)}|${(b.distance / 1609.344).toFixed(2)}`;

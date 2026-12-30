@@ -16,6 +16,8 @@ import { Minimap } from './minimap';
 import { Network } from './network';
 import { PRESETS, isDowntown, neighborhood } from './places';
 import { Rider } from './rider';
+import { Crowd } from './crowd';
+import { loadPeople } from './people';
 import { buildRoads } from './roadmesh';
 import { Forest, buildLamps, buildSignals } from './scatter';
 import { type Culled, GeoBuf, Tiles, clamp, damp } from './util';
@@ -47,6 +49,9 @@ async function start() {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(62, 1, 0.12, 16000);
 
+  const people = loadPeople(`${import.meta.env.BASE_URL}models/people.glb`);
+  // Awaited later; this keeps an early failure from being reported twice.
+  people.catch(() => {});
   const city = await loadCity(params.get('data') ?? `${import.meta.env.BASE_URL}data/houston.json`);
   await step('Carving the bayous', 0.2);
   const hf = new HeightField(city.bounds);
@@ -111,8 +116,10 @@ async function start() {
   const air = new Atmosphere(renderer, scene);
   const sound = new Sound();
   const weather = new Weather();
-  const rider = new Rider();
+  const cast = await people;
+  const rider = new Rider(cast);
   scene.add(rider.root);
+  const crowd = new Crowd(cast, net, index, scene);
   const map = new Minimap($<HTMLCanvasElement>('map'), city, net);
 
   let toastTimer = 0;
@@ -160,6 +167,7 @@ async function start() {
     bike.place(spot.x + Math.cos(h) * o, spot.y, spot.z + Math.sin(h) * o, h);
     camSnap = true;
     sunk = 0;
+    crowd.reset();
     toast(p.label);
   };
   const recover = () => {
@@ -194,8 +202,11 @@ async function start() {
     else if (e.code === 'KeyC') {
       first = !first;
       camSnap = true;
-    } else if (e.code === 'KeyB') sound.bell();
-    else if (e.code === 'KeyR') toggleRain();
+    } else if (e.code === 'KeyB') {
+      sound.bell();
+      rider.ring();
+      crowd.bell(bike);
+    } else if (e.code === 'KeyR') toggleRain();
     else if (e.code === 'KeyX') recover();
     else if (e.code === 'KeyH') help.classList.toggle('off');
     else if (e.code === 'KeyM') {
@@ -370,6 +381,7 @@ async function start() {
       },
       U.uWet.value,
     );
+    crowd.update(dt, bike, U.uRain.value);
     sound.update(
       bike.speed,
       !pedal,
@@ -380,7 +392,8 @@ async function start() {
     );
   };
   const draw = (dt: number) => {
-    rider.update(bike, first && mode === 'auto');
+    rider.update(bike, first && mode === 'auto', dt);
+    crowd.draw(camera);
     if (mode === 'auto') placeCamera(dt);
     camera.updateMatrixWorld();
     camera.getWorldPosition(world);
@@ -469,6 +482,8 @@ async function start() {
         camera,
         scene,
         forest,
+        rider,
+        crowd,
         teleport,
         updateHud,
         counts: {

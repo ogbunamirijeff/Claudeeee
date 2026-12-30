@@ -43,10 +43,14 @@ export class Bike {
   airborne = false;
   stamina = 1;
   sprinting = false;
+  braking = false;
+  resting = true;
   private winded = false;
   crank = 0;
   wheel = 0;
   distance = 0;
+  /** People in the way, refreshed by the crowd each frame. */
+  others: { x: number; y: number; z: number; r: number; hit: (speed: number) => void }[] = [];
   readonly ground: Ground = { y: 0, surface: 'road', road: -1 };
   private readonly probe: Ground = { y: 0, surface: 'road', road: -1 };
   private acc = 0;
@@ -66,6 +70,7 @@ export class Bike {
   place(x: number, y: number, z: number, heading: number) {
     this.x = x;
     this.z = z;
+    this.ground.road = -1;
     this.net.ground(x, z, y + 0.3, this.ground);
     this.y = this.ground.y;
     this.heading = heading;
@@ -187,7 +192,16 @@ export class Bike {
     this.x = nx;
     this.z = nz;
     this.wheel += (this.speed * dt) / 0.345;
+    this.braking = c.brake > 0;
+    this.resting = c.pedal === 0 && !this.airborne && Math.abs(this.speed) < 0.3;
     if (c.pedal > 0) this.crank += dt * clamp(3 + this.speed * 0.75, 3, this.sprinting ? 12 : 9.4);
+    else {
+      // Coast with the pedals level; at a stop, bring the right pedal up ready to push off.
+      const step = this.resting ? Math.PI * 2 : Math.PI;
+      const rest = this.resting ? -0.55 : 0;
+      const goal = Math.ceil((this.crank - rest) / step - 0.02) * step + rest;
+      this.crank += Math.min(Math.max(goal - this.crank, 0), dt * (this.resting ? 5 : 3.2));
+    }
 
     // Vertical.
     this.net.ground(this.x, this.z, this.y, this.ground);
@@ -219,7 +233,9 @@ export class Bike {
 
     // Pitch from the ground under each wheel.
     const reach = 0.55;
+    this.probe.road = this.ground.road;
     const ahead = this.net.ground(this.x + sin * reach, this.z - cos * reach, this.y, this.probe).y;
+    this.probe.road = this.ground.road;
     const behind = this.net.ground(
       this.x - sin * reach,
       this.z + cos * reach,
@@ -295,6 +311,14 @@ export class Bike {
       }
       if (inside) push(-bx, -bz, best + RADIUS);
       else if (best < RADIUS && best > 1e-5) push(bx, bz, RADIUS - best);
+    }
+    for (const o of this.others) {
+      const ox = x - o.x;
+      const oz = z - o.z;
+      const d = Math.hypot(ox, oz);
+      if (d > o.r + RADIUS || Math.abs(o.y - this.y) > 1.5) continue;
+      o.hit(Math.abs(this.speed));
+      push(ox || 0.01, oz, o.r + RADIUS - d);
     }
     const t = this.forest.hit(x, z, RADIUS * 0.8);
     if (t && Math.abs(t.y - this.y) < 2) {

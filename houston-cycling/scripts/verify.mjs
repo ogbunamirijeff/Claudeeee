@@ -78,6 +78,8 @@ async function mechanics() {
   };
   const text = (id) => p.locator(`#${id}`).textContent();
 
+  // The riding checks need an empty road.
+  await ev(() => void (window.sim.crowd.enabled = false));
   let s = await state();
   const spawn = await ev(() => {
     const { bike: b, net } = window.sim;
@@ -310,8 +312,10 @@ async function mechanics() {
   const perf = await ev(() => {
     const { sim } = window;
     const out = [];
+    sim.crowd.enabled = true;
     for (let i = 0; i < 4; i++) {
       sim.teleport(i);
+      sim.advance(0.05);
       sim.render();
       sim.render();
       out.push({ calls: sim.renderer.info.render.calls, tris: sim.renderer.info.render.triangles });
@@ -333,6 +337,7 @@ async function mechanics() {
 async function trails() {
   // Follow a real trail with a simple autopilot to prove it is rideable end to end.
   const page = await open('?debug&paused&scale=0.5&help', { width: 640, height: 360 });
+  await page.evaluate(() => void (window.sim.crowd.enabled = false));
   const ride = await page.evaluate(() => {
     const { net, bike, hf, advance } = window.sim;
     void hf;
@@ -395,6 +400,234 @@ async function trails() {
   await page.close();
 }
 
+async function people() {
+  const page = await open('?debug&paused&scale=0.5&help', { width: 640, height: 360 });
+  // The rider's hands and feet must stay on the bike through every blend of clips.
+  const fit = await page.evaluate(() => {
+    const { rider, bike, crowd } = window.sim;
+    crowd.enabled = false;
+    const P = (n) => {
+      const v = rider.body.bone(n).matrixWorld.elements;
+      return [v[12], v[13], v[14]];
+    };
+    const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    let foot = 0;
+    let hand = 0;
+    let nan = false;
+    const V = rider.root.position.constructor;
+    const states = [
+      { speed: 7 },
+      { speed: 9, sprinting: true },
+      { speed: 6, braking: true },
+      { speed: 5, airborne: true },
+      { speed: 3, steer: 0.5, lean: 0.35 },
+      { speed: 3, steer: -0.5, lean: -0.35 },
+    ];
+    // Start already rolling: at a stop the left foot is meant to be on the ground.
+    Object.assign(bike, { speed: 5, resting: false });
+    for (let i = 0; i < 60; i++) rider.update(bike, false, 1 / 60);
+    const each = [];
+    const spine = () => rider.body.bone('spine').quaternion.toArray();
+    let drift = 0;
+    for (const st of states) {
+      let worst = 0;
+      Object.assign(
+        bike,
+        { sprinting: false, braking: false, airborne: false, resting: false, steer: 0, lean: 0 },
+        st,
+      );
+      bike.view.lean = bike.lean;
+      for (let i = 0; i < 120; i++) {
+        // The second half coasts with the cranks still, where corrections could pile up.
+        if (i < 60) bike.crank += 0.17;
+        rider.update(bike, false, 1 / 60);
+        rider.root.updateMatrixWorld(true);
+        for (const [k, side] of [
+          [0, 'R'],
+          [1, 'L'],
+        ]) {
+          const toe = P(`toe${side}`);
+          const ped = rider.pedals[k].getWorldPosition(new V()).toArray();
+          foot = Math.max(foot, gap(toe, ped));
+          const grip = rider.fork.localToWorld(new V(k ? -0.265 : 0.265, 0.12, -0.06)).toArray();
+          const h = gap(P(`hand${side}`), grip);
+          worst = Math.max(worst, h);
+          hand = Math.max(hand, h);
+          nan ||= toe.some(Number.isNaN);
+        }
+      }
+      each.push(worst.toFixed(3));
+      const a = spine();
+      for (let i = 0; i < 30; i++) rider.update(bike, false, 1 / 60);
+      drift = Math.max(drift, ...spine().map((q, i) => Math.abs(q - a[i])));
+    }
+    // Which way the right pedal moves when it is at the top.
+    Object.assign(bike, { steer: 0, lean: 0, airborne: false, speed: 6, crank: -Math.PI / 2 });
+    rider.update(bike, false, 1 / 60);
+    const z0 = rider.pedals[0].position.z;
+    const top = rider.pedals[0].position.y;
+    bike.crank += 0.2;
+    rider.update(bike, false, 1 / 60);
+    return { drift, each, foot, hand, nan, forward: rider.pedals[0].position.z < z0 && top > 0.4 };
+  });
+  if (fit.hand >= 0.125) console.log('     wrist gap per pose:', fit.each.join(', '));
+  check(
+    'feet stay on the pedals in every pose',
+    !fit.nan && fit.foot < 0.07,
+    `ball of foot within ${(fit.foot * 100).toFixed(1)} cm`,
+  );
+  check(
+    'hands stay on the grips in every pose',
+    fit.hand < 0.125,
+    `wrist within ${(fit.hand * 100).toFixed(1)} cm of the grip centre`,
+  );
+  check('a held pose does not drift', fit.drift < 0.01, fit.drift.toFixed(4));
+  check('pedals go over the top and forward', fit.forward);
+
+  const crowd = await page.evaluate(() => {
+    const { sim } = window;
+    const { crowd: c, bike, net } = sim;
+    c.enabled = true;
+    const out = { counts: [], lost: 0, skate: 0, inside: 0 };
+    for (let i = 0; i < 4; i++) {
+      sim.teleport(i);
+      sim.advance(0.1);
+      out.counts.push(c.agents.filter((a) => a.active).length);
+      const before = c.agents.map((a) => [a.x, a.z, a.active]);
+      for (let k = 0; k < 20; k++) sim.advance(1);
+      out.moved = c.agents.filter(
+        (a, j) =>
+          a.active && before[j][2] && Math.hypot(a.x - before[j][0], a.z - before[j][1]) > 8,
+      ).length;
+      for (const a of c.agents) {
+        if (!a.active) continue;
+        const g = net.ground(a.x, a.z, a.y, { y: 0, surface: '', road: a.route.road });
+        if (Math.abs(g.y - a.y) > 0.3) out.lost++;
+        if (sim.index.inside(a.x, a.z, a.y + 1)) out.inside++;
+      }
+    }
+    // Foot skating: while a walker's foot is planted it should not slide along the ground.
+    sim.teleport(0);
+    sim.advance(1);
+    const w = c.agents.find(
+      (a) => a.active && a.body && a.speed > 1 && a.speed < 2 && a.dodgeFor === 0,
+    );
+    if (w) {
+      let prev = null;
+      let sum = 0;
+      let n = 0;
+      for (let k = 0; k < 90; k++) {
+        sim.advance(1 / 60);
+        w.fresh = true;
+        c.draw({ position: { x: w.x, z: w.z } });
+        const t = w.body.bone('toeR').matrixWorld.elements;
+        const y = t[13] - w.y;
+        if (prev && y < 0.036 && prev[2] < 0.036) {
+          sum += Math.hypot(t[12] - prev[0], t[14] - prev[1]) * 60;
+          n++;
+        }
+        prev = [t[12], t[14], y];
+      }
+      out.skate = n ? sum / n : -1;
+      out.pace = w.speed;
+    }
+    // The bell clears the way.
+    bike.place(bike.x, bike.y, bike.z, bike.heading);
+    const a = c.agents.find((q) => q.active && q.body);
+    a.x = bike.x + Math.sin(bike.heading) * 15;
+    a.z = bike.z - Math.cos(bike.heading) * 15;
+    out.heard = c.bell(bike);
+    out.dodges = a.dodgeFor > 0;
+    // Riding into someone stops the bike rather than passing through.
+    sim.teleport(0);
+    sim.advance(0.05);
+    const b = c.agents.find((q) => q.active && q.body);
+    Object.assign(b, {
+      loiter: true,
+      x: bike.x + Math.sin(bike.heading) * 6,
+      z: bike.z - Math.cos(bike.heading) * 6,
+      y: bike.y,
+      speed: 0,
+    });
+    bike.speed = 7;
+    let closest = 9;
+    for (let k = 0; k < 90; k++) {
+      sim.advance(1 / 60);
+      closest = Math.min(closest, Math.hypot(b.x - bike.x, b.z - bike.z));
+    }
+    out.closest = closest;
+    // Storm sends people home.
+    sim.teleport(0);
+    sim.U.uRain.value = 1;
+    for (let k = 0; k < 90; k++) c.update(1, bike, 1);
+    out.rain = c.agents.filter((q) => q.active).length;
+    sim.U.uRain.value = 0;
+    // Cost of a full crowd on the CPU.
+    sim.teleport(0);
+    sim.advance(0.1);
+    const t0 = performance.now();
+    for (let k = 0; k < 120; k++) {
+      c.update(1 / 60, bike, 0);
+      c.draw(sim.camera);
+      sim.rider.update(bike, false, 1 / 60);
+    }
+    out.ms = (performance.now() - t0) / 120;
+    return out;
+  });
+  check(
+    'every start point has people around',
+    crowd.counts.every((n) => n >= 9),
+    crowd.counts.join(', '),
+  );
+  check(
+    'people walk their routes on the ground, not through buildings',
+    crowd.moved >= 5 && crowd.lost <= 1 && crowd.inside === 0,
+    `${crowd.moved} moved on, ${crowd.lost} off the ground, ${crowd.inside} inside walls`,
+  );
+  check(
+    'planted feet do not skate',
+    crowd.skate >= 0 && crowd.skate < crowd.pace * 0.3,
+    `${crowd.skate.toFixed(2)} m/s slip at ${crowd.pace?.toFixed(2)} m/s`,
+  );
+  check(
+    'the bell makes people step aside',
+    crowd.heard > 0 && crowd.dodges,
+    `${crowd.heard} heard it`,
+  );
+  check(
+    'cannot ride through a person',
+    crowd.closest > 0.5,
+    `${crowd.closest.toFixed(2)} m apart at closest`,
+  );
+  check('rain thins the crowd', crowd.rain <= 7, `${crowd.rain} left`);
+  check(
+    'animation leaves room in a 16.7 ms frame',
+    crowd.ms < 5,
+    `${crowd.ms.toFixed(2)} ms for the rider and the crowd`,
+  );
+  if (shots) {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.waitForTimeout(300);
+    await page.evaluate(() => {
+      const { sim } = window;
+      sim.teleport(0);
+      sim.advance(1);
+      const a = sim.crowd.agents
+        .filter((q) => q.active && q.body)
+        .sort(
+          (p, q) =>
+            Math.hypot(p.x - sim.bike.x, p.z - sim.bike.z) -
+            Math.hypot(q.x - sim.bike.x, q.z - sim.bike.z),
+        )[0];
+      sim.look([a.x + 2.6, a.y + 1.5, a.z + 2.2], [a.x, a.y + 0.95, a.z], 45);
+      sim.render();
+      sim.render();
+    });
+    await page.screenshot({ path: `${shots}/6-walker.png` });
+  }
+  await page.close();
+}
+
 async function realTime() {
   // --- Real time: the actual animation loop with keys held.
   const q = await open('?debug&scale=0.5', { width: 960, height: 540 });
@@ -419,7 +652,7 @@ async function realTime() {
 
 try {
   // Separate pages, so they can run side by side; the real-time ride goes last to have the CPU to itself.
-  await Promise.all([mechanics(), trails()]);
+  await Promise.all([mechanics(), trails(), people()]);
   await realTime();
   check(
     'no console errors, warnings or failed requests',

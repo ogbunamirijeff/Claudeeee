@@ -31,6 +31,29 @@ Needs Node 20.19 or newer and a browser with WebGL 2. The map data is already in
 
 The heat index is simulated from a typical summer evening. Click the badge to use Houston's current temperature and humidity from Open-Meteo; nothing is requested until you do.
 
+## People and animation
+
+The rider, walkers, joggers and other cyclists are modelled, rigged and animated in Blender by one script. You only need Blender to change them; the exported file is committed.
+
+```sh
+sudo apt install blender python3-numpy     # or install from blender.org; written for Blender 4.0
+npm run models                              # rebuilds public/models/people.glb and blender/people.blend
+blender blender/people.blend                # look at the rig and clips by hand
+blender -b --python blender/characters.py -- --preview=/tmp/stills   # quick stills of each pose
+```
+
+`npm run models` overwrites `people.blend`, so make lasting changes in `blender/characters.py`.
+
+| Clip                 | Used for                                                                  |
+| -------------------- | ------------------------------------------------------------------------- |
+| Pedal, Sprint, Brake | Riding, locked to the crank angle rather than to time                     |
+| Hop                  | Bunny hop: extend, tuck, absorb                                           |
+| Idle                 | Stopped, left foot down, looking around                                   |
+| Walk, Jog            | People on trails and pavements, paced to their speed so feet do not slide |
+| Stand, Wave          | People who have stopped; some wave as you roll past                       |
+
+In the game, `src/people.ts` blends the clips and then uses inverse kinematics to pin the hands to the grips and the feet to the pedals. `src/crowd.ts` moves up to 18 people around you. Ring the bell and those ahead step aside; rain sends most of them home.
+
 ## Map data
 
 `scripts/fetch-houston.mjs` rebuilds `public/data/houston.json`. Run it from this folder:
@@ -61,19 +84,21 @@ npm i --no-save playwright && npx playwright install chromium
 npm run build && npm run verify -- --shots=shots
 ```
 
-`verify` rides the built app in headless Chromium with real key presses. It checks speed, sprint, steering, hops, collisions, presets, rain and four full trails, and fails on any console error.
+`verify` rides the built app in headless Chromium with real key presses. It checks speed, sprint, steering, hops, collisions, presets, rain, four full trails, the rider's grip on the bike and the crowd, and fails on any console error.
 
 Add `?debug` to the URL to get `window.sim` in the console. `?scale=0.75` lowers the render resolution on slow GPUs; it also adapts by itself.
 
 ## Code
 
-| Path                                | Contents                                       |
-| ----------------------------------- | ---------------------------------------------- |
-| `scripts/lib/`                      | Map sources, parsers and the compact encoder   |
-| `src/network.ts`, `roadmesh.ts`     | Street graph, bridges and ramps, road surfaces |
-| `src/ground.ts`, `heightfield.ts`   | Terrain and the carved bayou                   |
-| `src/buildings.ts`, `landmarks.ts`  | City blocks and the hand-built towers          |
-| `src/scatter.ts`                    | Instanced live oaks, street lights and signals |
-| `src/materials.ts`, `atmosphere.ts` | Shaders, sky, haze, rain and reflections       |
-| `src/bike.ts`                       | Physics, 120 steps a second                    |
-| `src/places.ts`                     | Neighbourhoods and teleport points             |
+| Path                                    | Contents                                         |
+| --------------------------------------- | ------------------------------------------------ |
+| `scripts/lib/`                          | Map sources, parsers and the compact encoder     |
+| `src/network.ts`, `roadmesh.ts`         | Street graph, bridges and ramps, road surfaces   |
+| `src/ground.ts`, `heightfield.ts`       | Terrain and the carved bayou                     |
+| `src/buildings.ts`, `landmarks.ts`      | City blocks and the hand-built towers            |
+| `src/scatter.ts`                        | Instanced live oaks, street lights and signals   |
+| `src/materials.ts`, `atmosphere.ts`     | Shaders, sky, haze, rain and reflections         |
+| `src/bike.ts`                           | Physics, 120 steps a second                      |
+| `blender/characters.py`                 | Models, rig and clips                            |
+| `src/people.ts`, `rider.ts`, `crowd.ts` | Characters, the rider on the bike, everyone else |
+| `src/places.ts`                         | Neighbourhoods and teleport points               |

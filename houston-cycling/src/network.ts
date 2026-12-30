@@ -336,6 +336,34 @@ export class Network {
     // Trails climb to meet the streets they join instead of jumping up at the last vertex.
     const joins: [number, number][] = [];
     for (let i = 0; i < n; i++) if (motor[i] && adj[i].some((e) => e.foot)) joins.push([y[i], i]);
+    // Beside a raised street, a trail keeps the street's height instead of sagging between junctions.
+    for (const r of this.roads) {
+      if (!r.foot || r.c === 'crosswalk') continue;
+      r.nodes.forEach((k, i) => {
+        if (motor[k]) return;
+        const a = r.nodes[Math.max(0, i - 1)];
+        const b = r.nodes[Math.min(r.nodes.length - 1, i + 1)];
+        const l = Math.hypot(x[b] - x[a], z[b] - z[a]) || 1;
+        let h = 0.3;
+        let gap = Infinity;
+        for (const e of hash.at(x[k], z[k])) {
+          const [c, d, ri] = edges[e];
+          const o = this.roads[ri];
+          if (!hasKerb(o.c)) continue;
+          const dx = x[d] - x[c];
+          const dz = z[d] - z[c];
+          const m = Math.hypot(dx, dz) || 1;
+          if (Math.abs((x[b] - x[a]) * dx + (z[b] - z[a]) * dz) / (l * m) < 0.92) continue;
+          const t = clamp(((x[k] - x[c]) * dx + (z[k] - z[c]) * dz) / (m * m), 0, 1);
+          const g = Math.hypot(x[k] - x[c] - dx * t, z[k] - z[c] - dz * t) - o.w / 2 - r.w / 2;
+          if (g < 2.5 && g < gap) {
+            gap = g;
+            h = lerp(y[c], y[d], t);
+          }
+        }
+        if (h > 0.3) joins.push([h, k]);
+      });
+    }
     spread(joins, 0.15, true, 1);
     spread(
       dips
@@ -448,23 +476,31 @@ export class Network {
     });
   }
 
-  /** Highest surface the wheel can rest on given its current height. */
+  /** Surface the wheel rests on given its current height; `out.road` on entry is the road it was on. */
   ground(x: number, z: number, y: number, out: Ground): Ground {
-    out.y = this.hf.at(x, z);
+    const was = out.road;
+    const floor = this.hf.at(x, z);
+    out.y = floor;
     out.surface = 'grass';
     out.road = -1;
     const p = { d: 0, y: 0, t: 0 };
     let best = -1;
+    let held = 0;
     for (const i of this.stripHash.at(x, z)) {
       const s = this.strips[i];
       Network.probe(s, x, z, p);
-      if (p.d > 0 || p.y > y + 0.65 || p.y < out.y - 0.12) continue;
+      if (p.d > 0 || p.y > y + 0.65 || p.y < floor - 0.12) continue;
+      // Where ramps overlap, stay on the road already underfoot, or at least level with it, rather than hopping.
+      const step = Math.abs(Math.max(p.y, floor) - y);
+      const level = step < 0.35 && was >= 0 && s.road === was ? 2 : step < 0.2 ? 1 : 0;
+      if (level < held) continue;
       // Bike lanes and streets win over the pavement they cut through.
       const rank = p.y * 10 + (s.surface === 'sidewalk' ? 0 : 1.6);
-      if (best < 0 || rank > this.rank) {
+      if (best < 0 || rank > this.rank || level > held) {
+        held = level;
         this.rank = rank;
         best = i;
-        out.y = Math.max(p.y, out.y);
+        out.y = Math.max(p.y, floor);
         out.surface = s.surface;
         out.road = s.road;
       }

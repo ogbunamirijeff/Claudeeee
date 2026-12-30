@@ -12,7 +12,8 @@
     "preview": "vite preview",
     "fetch-data": "node scripts/fetch-houston.mjs",
     "verify": "node scripts/verify.mjs",
-    "test": "node --test \"scripts/**/*.test.mjs\""
+    "test": "node --test \"scripts/**/*.test.mjs\"",
+    "models": "blender -b --python blender/characters.py"
   },
   "dependencies": {
     "@fontsource/barlow-condensed": "^6.0.1",
