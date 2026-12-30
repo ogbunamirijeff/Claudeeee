@@ -607,8 +607,9 @@ async function people() {
   );
   if (shots) {
     await page.setViewportSize({ width: 1280, height: 720 });
-    await page.waitForTimeout(300);
-    await page.evaluate(() => {
+    // The paused page redraws only when told to, so wait for the resize to land first.
+    await page.waitForFunction(() => window.sim.renderer.domElement.width === 640);
+    const drawn = await page.evaluate(() => {
       const { sim } = window;
       sim.teleport(0);
       sim.advance(1);
@@ -622,7 +623,12 @@ async function people() {
       sim.look([a.x + 2.6, a.y + 1.5, a.z + 2.2], [a.x, a.y + 0.95, a.z], 45);
       sim.render();
       sim.render();
+      const gl = sim.renderer.getContext();
+      const px = new Uint8Array(4 * 640);
+      gl.readPixels(0, 180, 640, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return new Set(px).size;
     });
+    check('the close-up of a walker is drawn', drawn > 20);
     await page.screenshot({ path: `${shots}/6-walker.png` });
   }
   await page.close();
